@@ -1,5 +1,6 @@
 import os
 import logging
+from threading import Lock
 from sqlalchemy import create_engine
 from sqlalchemy.orm import declarative_base, sessionmaker
 from sqlalchemy.pool import NullPool, StaticPool
@@ -17,6 +18,8 @@ DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 IS_NEON_POSTGRES = False
 engine = None
 SessionLocal = None
+_schema_initialized = False
+_schema_lock = Lock()
 
 def get_engine():
     global IS_NEON_POSTGRES
@@ -31,24 +34,15 @@ def get_engine():
         if "sslmode=" not in raw_url and "neon.tech" in raw_url:
             separator = "&" if "?" in raw_url else "?"
             raw_url = f"{raw_url}{separator}sslmode=require"
-            
-        try:
-            logger.info("Initializing Neon PostgreSQL connection with NullPool...")
-            # Use NullPool for serverless execution to prevent connection exhaustion
-            pg_engine = create_engine(
-                raw_url,
-                poolclass=NullPool,
-                connect_args={"connect_timeout": 10}
-            )
-            # Test connection
-            with pg_engine.connect() as conn:
-                logger.info("Successfully connected to Neon PostgreSQL.")
-            IS_NEON_POSTGRES = True
-            return pg_engine
-        except Exception as e:
-            logger.warning(
-                f"Failed to connect to Neon PostgreSQL ({e}). Falling back to in-memory database for resilience."
-            )
+
+        logger.info("Initializing Neon PostgreSQL connection with NullPool...")
+        # Defer connecting until a request so transient cold-start failures can be retried.
+        IS_NEON_POSTGRES = True
+        return create_engine(
+            raw_url,
+            poolclass=NullPool,
+            connect_args={"connect_timeout": 10}
+        )
             
     logger.info("Using SQLite in-memory fallback database.")
     IS_NEON_POSTGRES = False
@@ -62,6 +56,10 @@ try:
     engine = get_engine()
     SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 except Exception as e:
+    if DATABASE_URL:
+        logger.exception("Critical error initializing the configured database engine.")
+        raise
+
     logger.error(f"Critical error initializing engine: {e}")
     engine = create_engine(
         "sqlite:///:memory:",
@@ -71,16 +69,26 @@ except Exception as e:
     SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 def init_db():
-    """Create all database tables automatically on startup if they don't exist."""
-    try:
+    """Create all database tables once before serving a database-backed request."""
+    global _schema_initialized
+
+    with _schema_lock:
+        if _schema_initialized:
+            return
+
         from api.models import AnalysisRecord  # Ensure models are registered
-        Base.metadata.create_all(bind=engine)
+        try:
+            Base.metadata.create_all(bind=engine)
+        except Exception:
+            logger.exception("Error initializing database schema.")
+            raise
+
+        _schema_initialized = True
         logger.info("Database schema initialized successfully.")
-    except Exception as e:
-        logger.error(f"Error initializing database schema: {e}")
 
 def get_db():
     """FastAPI Dependency for database session lifecycle."""
+    init_db()
     db = SessionLocal()
     try:
         yield db

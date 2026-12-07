@@ -20,9 +20,9 @@ Designed for **single-project, one-command Vercel deployment**.
    - Interactive task completion tracking.
    - **One-Click Markdown Export**: Copy formatted analysis to clipboard or download as a `.md` file for GitHub, Obsidian, or Notion.
 5. **Serverless Cloud Persistence with Neon PostgreSQL**:
-   - Automatically provisions the `analysis_records` table on startup.
+   - Automatically provisions the `analysis_records` table on the first database-backed request, including Vercel serverless invocations.
    - Optimized with SQLAlchemy's `NullPool` to prevent serverless connection pool exhaustion.
-   - Includes graceful in-memory fallback during local testing so the application never 500-crashes if the database is offline.
+   - Uses an in-memory fallback when `DATABASE_URL` is omitted for local testing; a configured but unreachable Neon database reports an error instead of silently switching to temporary storage.
 6. **Evaluation History Slide-Out Drawer**:
    - View, reload, and delete past candidate evaluations fetched directly from Neon PostgreSQL.
 
@@ -77,7 +77,7 @@ cp .env.example .env
 Configure the following variables in `.env`:
 ```env
 # Google Gemini API Key (Obtain from https://aistudio.google.com/app/apikey)
-GEMINI_API_KEY=AIzaSy...
+GEMINI_API_KEY=
 
 # Neon PostgreSQL Connection String (Obtain free from https://console.neon.tech)
 DATABASE_URL=postgresql://neondb_owner:password@ep-sample-pooler.us-east-2.aws.neon.tech/neondb?sslmode=require
@@ -112,7 +112,7 @@ Open `http://localhost:5173` in your browser. All API calls to `/api/*` are auto
    postgresql://user:password@ep-xyz-pooler.us-east-2.aws.neon.tech/neondb?sslmode=require
    ```
 5. Paste this string as `DATABASE_URL` in your `.env` or Vercel Environment Variables.
-6. The database tables (`analysis_records`) will be created **automatically** on your first app run!
+6. The database table (`analysis_records`) will be created **automatically** on the first database-backed request. After deploying, visit `/api/health` to trigger initialization and verify that `database_type` is `Neon Serverless PostgreSQL` and `database_connected` is `true`.
 
 ---
 
@@ -142,7 +142,7 @@ vercel --prod
 3. Framework Preset: **Vite** (Root Directory: `./`).
 4. Under **Environment Variables**, add:
    - `GEMINI_API_KEY`
-   - `DATABASE_URL`
+   - `DATABASE_URL` (make sure it is enabled for the deployment environment, such as Production)
 5. Click **Deploy**.
    Vercel reads `vercel.json`, automatically packages `api/index.py` using `@vercel/python`, builds the Vite static assets into `dist`, and routes `/api/(.*)` to the Python serverless function and all other routes to the React frontend!
 
